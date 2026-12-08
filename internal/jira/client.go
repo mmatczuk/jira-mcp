@@ -17,6 +17,8 @@ import (
 
 	"github.com/andygrunwald/go-jira"
 	"github.com/google/go-querystring/query"
+
+	"github.com/mmatczuk/jira-mcp/internal/mdconv"
 )
 
 // ErrAttachmentTooLarge is returned by GetAttachmentBody when the body
@@ -511,6 +513,10 @@ type issueWithChangelogTotal struct {
 }
 
 func (i *issueWithChangelogTotal) UnmarshalJSON(data []byte) error {
+	data, err := adfTextToMarkdown(data)
+	if err != nil {
+		return err
+	}
 	if err := json.Unmarshal(data, &i.issue); err != nil {
 		return err
 	}
@@ -524,6 +530,85 @@ func (i *issueWithChangelogTotal) UnmarshalJSON(data []byte) error {
 	}
 	i.changelogTotal = changelog.Changelog.Total
 	return nil
+}
+
+// adfTextToMarkdown converts the ADF documents that the v3 API returns for
+// the go-jira string fields description, environment, comment bodies and
+// worklog comments into Markdown, so the issue decodes into jira.Issue.
+// json.RawMessage keeps every other value byte-exact.
+func adfTextToMarkdown(data []byte) ([]byte, error) {
+	var issue map[string]json.RawMessage
+	if err := json.Unmarshal(data, &issue); err != nil {
+		return nil, err
+	}
+	var fields map[string]json.RawMessage
+	if json.Unmarshal(issue["fields"], &fields) != nil {
+		return data, nil
+	}
+	for _, k := range []string{"description", "environment"} {
+		if v, ok := fields[k]; ok {
+			fields[k] = adfToMarkdown(v)
+		}
+	}
+	if v, ok := fields["comment"]; ok {
+		fields["comment"] = adfListToMarkdown(v, "comments", "body")
+	}
+	if v, ok := fields["worklog"]; ok {
+		fields["worklog"] = adfListToMarkdown(v, "worklogs", "comment")
+	}
+	f, err := json.Marshal(fields)
+	if err != nil {
+		return nil, err
+	}
+	issue["fields"] = f
+	return json.Marshal(issue)
+}
+
+// adfListToMarkdown converts the text key of each item in the list key of
+// a container such as {"comments":[{"body":<ADF>}]}.
+func adfListToMarkdown(v json.RawMessage, list, text string) json.RawMessage {
+	var container map[string]json.RawMessage
+	if json.Unmarshal(v, &container) != nil {
+		return v
+	}
+	var items []map[string]json.RawMessage
+	if json.Unmarshal(container[list], &items) != nil {
+		return v
+	}
+	for _, item := range items {
+		if t, ok := item[text]; ok {
+			item[text] = adfToMarkdown(t)
+		}
+	}
+	b, err := json.Marshal(items)
+	if err != nil {
+		return v
+	}
+	container[list] = b
+	out, err := json.Marshal(container)
+	if err != nil {
+		return v
+	}
+	return out
+}
+
+// adfToMarkdown returns an ADF document as a JSON string of Markdown, and
+// any other value unchanged. If the conversion fails, the string holds the
+// raw ADF JSON, so the read still returns the content.
+func adfToMarkdown(v json.RawMessage) json.RawMessage {
+	var doc map[string]any
+	if json.Unmarshal(v, &doc) != nil || doc["type"] != "doc" {
+		return v
+	}
+	s := string(v)
+	if md, err := mdconv.FromADF(doc); err == nil {
+		s = strings.TrimRight(md, "\n")
+	}
+	out, err := json.Marshal(s)
+	if err != nil {
+		return v
+	}
+	return out
 }
 
 // SearchOptionsV3 configures a JQL search via the v3 search/jql endpoint.

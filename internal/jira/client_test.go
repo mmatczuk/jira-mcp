@@ -490,6 +490,71 @@ func TestSearchIssues_ChangelogTotals(t *testing.T) {
 	assert.Equal(t, map[string]int{"1": 112}, sr.ChangelogTotals)
 }
 
+func TestSearchIssues_ADFTextFields(t *testing.T) {
+	const doc = `{"type":"doc","version":1,"content":[{"type":"paragraph","content":[{"type":"text","text":"Hello"}]}]}`
+	tests := []struct {
+		name   string
+		fields string
+		check  func(t *testing.T, f *IssueFields)
+	}{
+		{
+			name:   "description as ADF",
+			fields: `{"description":` + doc + `}`,
+			check: func(t *testing.T, f *IssueFields) {
+				assert.Equal(t, "Hello", f.Description)
+			},
+		},
+		{
+			name:   "description as string",
+			fields: `{"description":"h1. Title"}`,
+			check: func(t *testing.T, f *IssueFields) {
+				assert.Equal(t, "h1. Title", f.Description)
+			},
+		},
+		{
+			name:   "environment as ADF",
+			fields: `{"environment":` + doc + `}`,
+			check: func(t *testing.T, f *IssueFields) {
+				assert.Equal(t, "Hello", f.Environment)
+			},
+		},
+		{
+			name:   "comment body as ADF",
+			fields: `{"comment":{"total":1,"comments":[{"id":"9","body":` + doc + `}]}}`,
+			check: func(t *testing.T, f *IssueFields) {
+				require.NotNil(t, f.Comments)
+				require.Len(t, f.Comments.Comments, 1)
+				assert.Equal(t, "9", f.Comments.Comments[0].ID)
+				assert.Equal(t, "Hello", f.Comments.Comments[0].Body)
+			},
+		},
+		{
+			name:   "worklog comment as ADF",
+			fields: `{"worklog":{"total":1,"worklogs":[{"id":"5","comment":` + doc + `}]}}`,
+			check: func(t *testing.T, f *IssueFields) {
+				require.NotNil(t, f.Worklog)
+				require.Len(t, f.Worklog.Worklogs, 1)
+				assert.Equal(t, "Hello", f.Worklog.Worklogs[0].Comment)
+			},
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(`{"issues":[{"id":"1","key":"PROJ-1","fields":` + tc.fields + `}]}`))
+			}))
+			defer srv.Close()
+
+			c := newTestClient(t, srv.URL)
+			sr, err := c.SearchIssues(context.Background(), "project = PROJ", &SearchOptionsV3{Fields: []string{"*all"}})
+			require.NoError(t, err)
+			require.Len(t, sr.Issues, 1)
+			tc.check(t, sr.Issues[0].Fields)
+		})
+	}
+}
+
 // --- Issue link types ---
 
 func TestIssueLinkType_JSONUnmarshal(t *testing.T) {
