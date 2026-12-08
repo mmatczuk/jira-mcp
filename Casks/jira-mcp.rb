@@ -4,25 +4,25 @@ cask "jira-mcp" do
     run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "jira-mcp"], chdir: "."
   end if OS.mac?
 
-  version "0.8.0"
+  version "0.8.1"
 
   on_macos do
     on_arm do
-      sha256 "a5fa9944ed0509e0d1f93b5df2eff6d3e5d68dda67a25f35efc9b8e5142b62a3"
+      sha256 "a2b0a15469d321289a05949a910bc4033c11042bb1f06bc1d97f2ffbce1b3e7f"
       url "https://github.com/mmatczuk/jira-mcp/releases/download/v#{version}/jira-mcp_darwin_arm64.tar.gz"
     end
     on_intel do
-      sha256 "ec70008cacb764075fb04ea119cb0bc3793b83abddc8d30ed46332d765339fd8"
+      sha256 "eceb09dfb340f8d5e88c3bb0250675cafcea65deae1cf55567f6eb2dccabbc72"
       url "https://github.com/mmatczuk/jira-mcp/releases/download/v#{version}/jira-mcp_darwin_amd64.tar.gz"
     end
   end
   on_linux do
     on_arm do
-      sha256 "75ea9778cac95df077d0231043f8c4bf72e1e634cc4c7c5600820e2884234863"
+      sha256 "7350cf302e1ee16310db240583a85378b301698d8531354e910d56cd683befac"
       url "https://github.com/mmatczuk/jira-mcp/releases/download/v#{version}/jira-mcp_linux_arm64.tar.gz"
     end
     on_intel do
-      sha256 "df7d97d3c94b0bc49776e3e5f29939fad451588af7713b7d3223fdb4b0b7fcac"
+      sha256 "dc92ac04cd29f30f4768da8b3bc24d224a1a83e306fafd096fccdb1e0f608b13"
       url "https://github.com/mmatczuk/jira-mcp/releases/download/v#{version}/jira-mcp_linux_amd64.tar.gz"
     end
   end
@@ -37,5 +37,5 @@ cask "jira-mcp" do
 
   binary "jira-mcp"
 
-  # No zap stanza required
+  zap :not_required
 end
