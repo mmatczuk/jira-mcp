@@ -155,10 +155,10 @@ func TestSchemaFields_NameFilter(t *testing.T) {
 		{ID: "summary", Name: "Summary", Schema: jira.FieldSchema{Type: "string"}},
 	}
 	cases := []struct {
-		name           string
-		filter         string
-		wantIDs        []string
-		wantInSummary  string
+		name          string
+		filter        string
+		wantIDs       []string
+		wantInSummary string
 	}{
 		{
 			name:          "exact case-insensitive match returns all matches",
