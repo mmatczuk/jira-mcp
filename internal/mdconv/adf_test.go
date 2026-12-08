@@ -34,7 +34,7 @@ func txt(s string, marks ...any) map[string]any {
 	return n
 }
 
-func mark(t string) map[string]any                { return map[string]any{"type": t} }
+func mark(t string) map[string]any { return map[string]any{"type": t} }
 func linkMark(href string) map[string]any {
 	return map[string]any{"type": "link", "attrs": map[string]any{"href": href}}
 }

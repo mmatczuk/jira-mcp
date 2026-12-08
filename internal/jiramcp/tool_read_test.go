@@ -167,7 +167,7 @@ func TestReadByJQL_Success(t *testing.T) {
 					{ID: "2", Key: "PROJ-2", Fields: &jira.IssueFields{Summary: "Two"}},
 				},
 				ChangelogTotals: map[string]int{"1": 112},
-				Total:          2,
+				Total:           2,
 			}, nil
 		},
 	}
