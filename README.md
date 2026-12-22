@@ -197,19 +197,7 @@ Leave out the two `write:` scopes for a read-only token.
 
 ### 2. Configure the server
 
-Set `JIRA_TOKEN_TYPE` to `scoped`:
-
-```bash
-claude mcp add-json jira '{
-  "command": "jira-mcp",
-  "env": {
-    "JIRA_URL": "https://yourcompany.atlassian.net",
-    "JIRA_EMAIL": "you@company.com",
-    "JIRA_TOKEN_TYPE": "scoped",
-    "JIRA_API_TOKEN": "your-scoped-token"
-  }
-}'
-```
+Set `JIRA_TOKEN_TYPE` to `scoped`, and give the server the token from one of the [token sources](#token-sources).
 
 The server reads the cloud ID of your site from `JIRA_URL` and sends its requests to `https://api.atlassian.com/ex/jira/{cloudId}`. The `self` URLs in responses then point at that address.
 
@@ -249,6 +237,20 @@ With `JIRA_API_TOKEN_CMD` or the Keychain:
 - The server makes no Jira request at startup. It takes the current user and the project list for its instructions from `jira-mcp/startup.json` in your user cache directory, and writes that file after the first successful request. The file holds names, keys and your account ID. The first start on a machine has neither in the instructions.
 
 `JIRA_API_TOKEN_CMD` does not work in the Docker image, which has no shell. Use `JIRA_API_TOKEN` there.
+
+**The token value in the configuration.** Use this source only if the other two do not fit. The token is then in plain text in the configuration file of your MCP client:
+
+```bash
+claude mcp add-json jira '{
+  "command": "jira-mcp",
+  "env": {
+    "JIRA_URL": "https://yourcompany.atlassian.net",
+    "JIRA_EMAIL": "you@company.com",
+    "JIRA_TOKEN_TYPE": "scoped",
+    "JIRA_API_TOKEN": "your-scoped-token"
+  }
+}'
+```
 
 ## License
 
