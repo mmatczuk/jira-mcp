@@ -51,12 +51,27 @@ type Config struct {
 	APIToken   string
 	MaxRetries int           // Default: 3
 	BaseDelay  time.Duration // Default: 1s
+
+	// TokenSource supplies the token per request. Default: APIToken.
+	TokenSource TokenSource
+	// TokenType is classic or scoped. Default: classic.
+	TokenType TokenType
+	// GatewayURL receives the requests of a scoped token. Default: https://api.atlassian.com
+	GatewayURL string
+	// OnFirstSuccess, if set, runs once in its own goroutine after the first
+	// response with a status below 400.
+	OnFirstSuccess func()
 }
+
+// scopedAuthHint is added to a 401 or 403 from a scoped token, where Jira's
+// own message does not say which of the two causes applies.
+const scopedAuthHint = "the scoped API token may have expired or may lack a scope for this endpoint"
 
 // Client wraps go-jira with retry on 429 at the call level.
 type Client struct {
 	j   *jira.Client
 	cfg Config
+	tp  *authTransport
 
 	appIDMu         sync.Mutex
 	confluenceAppID string
@@ -71,17 +86,41 @@ func New(cfg Config) (*Client, error) {
 		cfg.BaseDelay = time.Second
 	}
 
-	tp := jira.BasicAuthTransport{
-		Username: cfg.Email,
-		Password: cfg.APIToken,
+	if cfg.TokenSource == nil {
+		if cfg.APIToken == "" {
+			return nil, errors.New("create jira client: no API token and no token source")
+		}
+		cfg.TokenSource = NewStaticToken(cfg.APIToken)
 	}
-
-	j, err := jira.NewClient(tp.Client(), cfg.URL)
+	tokenType, err := ParseTokenType(string(cfg.TokenType))
+	if err != nil {
+		return nil, fmt.Errorf("create jira client: %w", err)
+	}
+	cfg.TokenType = tokenType
+	if cfg.GatewayURL == "" {
+		cfg.GatewayURL = defaultGatewayURL
+	}
+	site, err := url.Parse(cfg.URL)
 	if err != nil {
 		return nil, fmt.Errorf("create jira client: %w", err)
 	}
 
-	return &Client{j: j, cfg: cfg}, nil
+	tp := &authTransport{
+		base:           http.DefaultTransport,
+		site:           site,
+		gatewayURL:     cfg.GatewayURL,
+		tokenType:      cfg.TokenType,
+		email:          cfg.Email,
+		tokens:         cfg.TokenSource,
+		onFirstSuccess: cfg.OnFirstSuccess,
+	}
+
+	j, err := jira.NewClient(&http.Client{Transport: tp}, cfg.URL)
+	if err != nil {
+		return nil, fmt.Errorf("create jira client: %w", err)
+	}
+
+	return &Client{j: j, cfg: cfg, tp: tp}, nil
 }
 
 // GetMyself returns the currently authenticated user.
@@ -336,6 +375,8 @@ func (c *Client) CreateOrUpdateRemoteLink(ctx context.Context, issueKey string, 
 	return &result, nil
 }
 
+const confluenceManifestPath = "wiki/rest/applinks/1.0/manifest"
+
 // ConfluenceAppIDNote explains what a caller loses when GetConfluenceAppID
 // fails, so handlers can surface it verbatim.
 const ConfluenceAppIDNote = "could not determine the Confluence app id, so the link was written as a plain web link"
@@ -353,11 +394,19 @@ func (c *Client) GetConfluenceAppID(ctx context.Context) (string, error) {
 	if c.confluenceAppID != "" {
 		return c.confluenceAppID, nil
 	}
+	if c.cfg.TokenType == TokenTypeScoped {
+		id, err := c.scopedConfluenceAppID(ctx)
+		if err != nil {
+			return "", err
+		}
+		c.confluenceAppID = id
+		return id, nil
+	}
 
 	var manifest struct {
 		ID string `json:"id"`
 	}
-	manifestErr := c.getJSON(ctx, "wiki/rest/applinks/1.0/manifest", &manifest)
+	manifestErr := c.getJSON(ctx, confluenceManifestPath, &manifest)
 	if manifestErr == nil && manifest.ID != "" {
 		c.confluenceAppID = manifest.ID
 		return c.confluenceAppID, nil
@@ -374,6 +423,46 @@ func (c *Client) GetConfluenceAppID(ctx context.Context) (string, error) {
 	}
 	c.confluenceAppID = tenant.CloudID
 	return c.confluenceAppID, nil
+}
+
+// scopedConfluenceAppID reads the same manifest as the classic lookup, so both
+// token types build the same globalId for a page. The gateway does not serve
+// the manifest, and the site serves it without credentials.
+func (c *Client) scopedConfluenceAppID(ctx context.Context) (string, error) {
+	manifestURL := strings.TrimSuffix(c.cfg.URL, "/") + "/" + confluenceManifestPath
+	manifestID, manifestErr := c.manifestID(ctx, manifestURL)
+	if manifestErr == nil && manifestID != "" {
+		return manifestID, nil
+	}
+	cloudID, err := c.tp.cloudID(ctx)
+	if err != nil {
+		return "", fmt.Errorf("determine confluence app id: applink manifest: %v; tenant info: %w", manifestErr, err)
+	}
+	return cloudID, nil
+}
+
+// manifestID sends no Authorization header.
+func (c *Client) manifestID(ctx context.Context, manifestURL string) (string, error) {
+	var manifest struct {
+		ID string `json:"id"`
+	}
+	err := c.retry(ctx, func() (*jira.Response, error) {
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, manifestURL, nil)
+		if err != nil {
+			return nil, err
+		}
+		req.Header.Set("Accept", "application/json")
+		httpResp, err := c.tp.base.RoundTrip(req)
+		if err != nil {
+			return nil, err
+		}
+		resp := &jira.Response{Response: httpResp}
+		if httpResp.StatusCode != http.StatusOK {
+			return resp, fmt.Errorf("status %d", httpResp.StatusCode)
+		}
+		return resp, json.NewDecoder(httpResp.Body).Decode(&manifest)
+	})
+	return manifest.ID, err
 }
 
 // getJSON performs a retried GET against a site-relative path and decodes the
@@ -1025,7 +1114,19 @@ func (c *Client) GetAttachmentMeta(ctx context.Context, id string) (*jira.Attach
 func (c *Client) GetAttachmentBody(ctx context.Context, id string, maxBytes int64) ([]byte, error) {
 	var body []byte
 	err := c.retry(ctx, func() (*jira.Response, error) {
-		resp, dlErr := c.j.Issue.DownloadAttachmentWithContext(ctx, id)
+		var resp *jira.Response
+		var dlErr error
+		if c.cfg.TokenType == TokenTypeScoped {
+			// The gateway answers 404 for go-jira's secure/attachment path.
+			var req *http.Request
+			req, dlErr = c.j.NewRequestWithContext(ctx, "GET", "rest/api/3/attachment/content/"+url.PathEscape(id), nil)
+			if dlErr != nil {
+				return nil, dlErr
+			}
+			resp, dlErr = c.j.Do(req, nil)
+		} else {
+			resp, dlErr = c.j.Issue.DownloadAttachmentWithContext(ctx, id)
+		}
 		if dlErr != nil {
 			return resp, dlErr
 		}
@@ -1174,6 +1275,10 @@ func (c *Client) retry(ctx context.Context, fn func() (*jira.Response, error)) e
 			// with an error means the call succeeded and the failure came from
 			// our own handling of the body, where the status says nothing.
 			if resp != nil && (resp.StatusCode < 200 || resp.StatusCode > 299) {
+				if c.cfg.TokenType == TokenTypeScoped &&
+					(resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
+					enriched = fmt.Errorf("%w: %s", enriched, scopedAuthHint)
+				}
 				enriched = &APIError{StatusCode: resp.StatusCode, Err: enriched}
 			}
 			closeResp(resp)

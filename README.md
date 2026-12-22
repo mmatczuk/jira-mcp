@@ -169,6 +169,89 @@ If you see your projects, you're set. If not, check the server logs for errors a
 
 Use the same binary and env vars. The server speaks standard MCP over stdio.
 
+## Scoped API token
+
+A scoped API token limits what the token can do and expires in 1 to 365 days. It is optional. The Quick start token keeps working with no change.
+
+### 1. Create the token
+
+1. Go to [API token management](https://id.atlassian.com/manage-profile/security/api-tokens)
+2. Click "Create API token with scopes" and select the Jira app
+3. Select these scopes:
+
+| Scope | Used for |
+|---|---|
+| `read:jira-work` | issues, search, projects, fields, transitions, links, attachments |
+| `read:jira-user` | current user, user search |
+| `read:board-scope:jira-software` | boards |
+| `read:project:jira` | boards |
+| `read:sprint:jira-software` | sprints, sprint issues |
+| `read:issue-details:jira` | sprint issues |
+| `read:jql:jira` | sprint issues |
+| `write:jira-work` | create, update, delete, transition, comments, links, attachments |
+| `write:sprint:jira-software` | move issues to a sprint |
+
+Leave out the two `write:` scopes for a read-only token.
+
+`jira_schema` field options call a Jira administration endpoint. The request fails for a user who is not a Jira administrator, with either token type. For an administrator, a scoped token also needs a scope for Jira administration. `manage:jira-configuration` is the classic scope for that, it also allows changes to the Jira configuration, and it was not tested. Every other tool works with the scopes above.
+
+### 2. Configure the server
+
+Set `JIRA_TOKEN_TYPE` to `scoped`, and give the server the token from one of the [token sources](#token-sources).
+
+The server reads the cloud ID of your site from `JIRA_URL` and sends its requests to `https://api.atlassian.com/ex/jira/{cloudId}`. The `self` URLs in responses then point at that address.
+
+## Token sources
+
+The token does not have to be in the configuration. The server uses the first source that is set:
+
+1. `JIRA_API_TOKEN`: the token value.
+2. `JIRA_API_TOKEN_CMD`: a shell command that prints the token. The server runs it with `sh -c`.
+3. The macOS Keychain item with service `jira-mcp` and your `JIRA_EMAIL` as the account. The server reads it when neither variable is set.
+
+The three sources work with both token types.
+
+**A password manager**, for example the 1Password CLI:
+
+```json
+"env": {
+  "JIRA_URL": "https://yourcompany.atlassian.net",
+  "JIRA_EMAIL": "you@company.com",
+  "JIRA_TOKEN_TYPE": "scoped",
+  "JIRA_API_TOKEN_CMD": "op read 'op://<vault>/<item>/credential'"
+}
+```
+
+**The macOS Keychain.** Copy the token to the clipboard, then store it once. The token is not in your shell history:
+
+```bash
+security add-generic-password -U -s jira-mcp -a you@company.com -w "$(pbpaste)"
+```
+
+Do not use `-w` with no value. The prompt that follows keeps only the first 128 characters, and an API token is longer.
+
+With `JIRA_API_TOKEN_CMD` or the Keychain:
+
+- The server reads the token at the first Jira request, not at startup. A password manager that asks for approval asks once for each server process, and only in a session that uses Jira.
+- The server keeps the token in memory. If Jira answers 401, the server reads the token again at the next request.
+- The server makes no Jira request at startup. It takes the current user and the project list for its instructions from `jira-mcp/startup.json` in your user cache directory, and writes that file after the first successful request. The file holds names, keys and your account ID. The first start on a machine has neither in the instructions.
+
+`JIRA_API_TOKEN_CMD` does not work in the Docker image, which has no shell. Use `JIRA_API_TOKEN` there.
+
+**The token value in the configuration.** Use this source only if the other two do not fit. The token is then in plain text in the configuration file of your MCP client:
+
+```bash
+claude mcp add-json jira '{
+  "command": "jira-mcp",
+  "env": {
+    "JIRA_URL": "https://yourcompany.atlassian.net",
+    "JIRA_EMAIL": "you@company.com",
+    "JIRA_TOKEN_TYPE": "scoped",
+    "JIRA_API_TOKEN": "your-scoped-token"
+  }
+}'
+```
+
 ## License
 
 MIT

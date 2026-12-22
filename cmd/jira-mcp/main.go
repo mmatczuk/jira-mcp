@@ -10,6 +10,7 @@ import (
 	"runtime"
 	"time"
 
+	gojira "github.com/andygrunwald/go-jira"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/mmatczuk/jira-mcp/internal/jira"
@@ -32,13 +33,25 @@ func main() {
 		return
 	}
 
-	client, err := jira.New(jira.Config{
-		URL:        requireEnv("JIRA_URL"),
-		Email:      requireEnv("JIRA_EMAIL"),
-		APIToken:   requireEnv("JIRA_API_TOKEN"),
-		MaxRetries: 3,
-		BaseDelay:  time.Second,
-	})
+	st, err := loadSettings(os.Getenv, runtime.GOOS)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+
+	cfg := jira.Config{
+		URL:         st.url,
+		Email:       st.email,
+		TokenSource: st.tokens,
+		TokenType:   st.tokenType,
+		MaxRetries:  3,
+		BaseDelay:   time.Second,
+	}
+	var client *jira.Client
+	if st.lazy() {
+		cfg.OnFirstSuccess = func() { cacheStartupInfo(client, st) }
+	}
+	client, err = jira.New(cfg)
 	if err != nil {
 		log.Fatalf("Failed to create JIRA client: %v", err)
 	}
@@ -46,14 +59,9 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	myself, err := client.GetMyself(ctx)
+	myself, projects, err := startupInfo(ctx, client, st)
 	if err != nil {
-		log.Fatalf("Failed to get current user: %v", err)
-	}
-
-	projects, err := client.GetAllProjects(ctx)
-	if err != nil {
-		log.Fatalf("Failed to list projects: %v", err)
+		log.Fatalf("Failed to %v", err)
 	}
 
 	s := jiramcp.NewServer(client, myself, projects)
@@ -62,11 +70,45 @@ func main() {
 	}
 }
 
-func requireEnv(key string) string {
-	v := os.Getenv(key)
-	if v == "" {
-		fmt.Fprintf(os.Stderr, "Required environment variable %s is not set\n", key)
-		os.Exit(1)
+// startupInfo asks Jira when the token is already known. A lazy token must not
+// be read at startup, so the last cached user and projects (or nils) stand in.
+func startupInfo(ctx context.Context, client *jira.Client, st settings) (*gojira.User, *gojira.ProjectList, error) {
+	if !st.lazy() {
+		return fetchStartupInfo(ctx, client)
 	}
-	return v
+	dir, err := startupCacheDir()
+	if err != nil {
+		log.Printf("No startup cache: %v", err)
+		return nil, nil, nil
+	}
+	user, projects := loadStartupCache(dir, st.url, st.email)
+	return user, projects, nil
+}
+
+func fetchStartupInfo(ctx context.Context, client *jira.Client) (*gojira.User, *gojira.ProjectList, error) {
+	myself, err := client.GetMyself(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("get current user: %w", err)
+	}
+	projects, err := client.GetAllProjects(ctx)
+	if err != nil {
+		return nil, nil, fmt.Errorf("list projects: %w", err)
+	}
+	return myself, projects, nil
+}
+
+func cacheStartupInfo(client *jira.Client, st settings) {
+	ctx, cancel := context.WithTimeout(context.Background(), startupCacheTimeout)
+	defer cancel()
+
+	myself, projects, err := fetchStartupInfo(ctx, client)
+	if err == nil {
+		var dir string
+		if dir, err = startupCacheDir(); err == nil {
+			err = saveStartupCache(dir, st.url, st.email, myself, projects)
+		}
+	}
+	if err != nil {
+		log.Printf("Startup info not cached: %v", err)
+	}
 }
